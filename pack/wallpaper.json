@@ -8,11 +8,11 @@
   "scale": 0.75,
   "parameters": [
     {"id": "palette", "label": "Palette", "type": "choice", "default": "mono", "options": [
+        {"id": "mono", "label": "Mono", "uniforms": {"uHot": [0.95, 0.95, 1.0], "uCool": [0.22, 0.23, 0.27]}},
         {"id": "ember", "label": "Ember", "uniforms": {"uHot": [1.0, 0.62, 0.26], "uCool": [0.62, 0.13, 0.04]}},
         {"id": "ion", "label": "Ion", "uniforms": {"uHot": [0.45, 0.78, 1.0], "uCool": [0.08, 0.16, 0.55]}},
         {"id": "violet", "label": "Violet", "uniforms": {"uHot": [0.95, 0.55, 1.0], "uCool": [0.3, 0.08, 0.55]}},
-        {"id": "verdant", "label": "Verdant", "uniforms": {"uHot": [0.6, 1.0, 0.78], "uCool": [0.04, 0.3, 0.3]}},
-        {"id": "mono", "label": "Mono", "uniforms": {"uHot": [0.95, 0.95, 1.0], "uCool": [0.22, 0.23, 0.27]}}
+        {"id": "verdant", "label": "Verdant", "uniforms": {"uHot": [0.6, 1.0, 0.78], "uCool": [0.04, 0.3, 0.3]}}
     ]},
     {"id": "tilt", "label": "Tilt", "type": "float", "min": 1, "max": 40, "step": 0.5, "default": 9, "uniform": "uTilt"},
     {"id": "roll", "label": "Roll", "type": "float", "min": -45, "max": 45, "step": 1, "default": -14, "uniform": "uRoll"},
