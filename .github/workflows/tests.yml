@@ -1,9 +1,13 @@
 name: Tests
 
-# Runs on every pull request that targets main.
+# Runs on every pull request that targets main, on every push to main, and
+# from the release workflow before it publishes anything.
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read

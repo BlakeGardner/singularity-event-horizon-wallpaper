@@ -103,7 +103,13 @@ cd plugin
 ./build.sh test
 ```
 
-GitHub Actions runs the same tests on every pull request against `main`. It builds with `-Dplugin=disabled`, which skips the shell plugin wrapper because Singularity's development files are not packaged; the standalone program and both test suites still build.
+GitHub Actions runs the same tests on every pull request against `main` and on every push to it. It builds with `-Dplugin=disabled`, which skips the shell plugin wrapper because Singularity's development files are not packaged; the standalone program and both test suites still build.
+
+## Releases
+
+Pushing a tag such as `v0.1.0` runs the tests and, if they pass, publishes a GitHub release with the shader pack attached as an archive. The tag has to match the version in `plugin/meson.build`.
+
+Releases carry no compiled plugin. It links against the Singularity installed on your machine, so build it there.
 
 ## How it works
 
