@@ -11,6 +11,7 @@ public void peas_register_types(TypeModule module) {
 public class EventHorizonPlugin : Object, Singularity.Plugin {
     private EventHorizon.WallpaperSet? wallpapers;
     private string status = "";
+    private string? pack_dir;
 
     public void activate(Singularity.PluginContext context) {
         string tried;
@@ -20,6 +21,7 @@ public class EventHorizonPlugin : Object, Singularity.Plugin {
             warning("event-horizon: %s", status);
             return;
         }
+        pack_dir = pack;
         wallpapers = new EventHorizon.WallpaperSet(pack);
         status = "Pack: " + pack;
     }
@@ -38,8 +40,14 @@ public class EventHorizonPlugin : Object, Singularity.Plugin {
         var label = new Gtk.Label(text);
         label.wrap = true;
         label.selectable = true;
-        label.halign = Gtk.Align.START;
-        label.margin_top = label.margin_bottom = label.margin_start = label.margin_end = 12;
-        return label;
+        label.xalign = 0;
+        label.add_css_class("dim-label");
+        label.margin_start = label.margin_end = label.margin_bottom = 12;
+
+        var box = new Gtk.Box(Gtk.Orientation.VERTICAL, 0);
+        if (pack_dir != null) box.append(EventHorizon.build_settings_widget(pack_dir));
+        else label.margin_top = 12;
+        box.append(label);
+        return box;
     }
 }

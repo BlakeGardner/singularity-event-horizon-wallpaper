@@ -18,7 +18,7 @@ common_deps = [
   cc.find_library('epoxy'),   # C only: there is no Vala binding for it
   cc.find_library('m', required: false),
 ]
-common_sources = files('pack_host.c', 'wallpaper_window.vala', 'pause_monitor.vala')
+common_sources = files('pack_host.c', 'wallpaper_window.vala', 'pause_monitor.vala', 'settings.vala')
 
 plugin_dir = get_option('datadir') / 'singularity/plugins/event-horizon'
 

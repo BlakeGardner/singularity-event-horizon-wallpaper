@@ -8,11 +8,11 @@
 #include <string.h>
 
 typedef struct { char *name; int n; float v[4]; } Uniform;
-typedef struct { char *id; GArray *uniforms; } Option;
+typedef struct { char *id, *label; GArray *uniforms; } Option;
 typedef struct {
-    char *id, *uniform, *builtin;
+    char *id, *label, *uniform, *builtin;
     gboolean is_choice;
-    double value, min, max;
+    double value, min, max, step;
     guint choice;
     GArray *options;            /* Option */
 } Param;
@@ -98,18 +98,22 @@ parse (EhHost *h, const char *dir, JsonObject *root, char **error)
         JsonObject *o = json_array_get_object_element (arr, i);
         Param p = { 0 };
         p.id      = g_strdup (json_object_get_string_member_with_default (o, "id", ""));
+        p.label   = g_strdup (json_object_get_string_member_with_default (o, "label", p.id));
         p.uniform = g_strdup (json_object_get_string_member_with_default (o, "uniform", NULL));
         p.builtin = g_strdup (json_object_get_string_member_with_default (o, "builtin", NULL));
         p.is_choice = g_strcmp0 (json_object_get_string_member_with_default (o, "type", "float"), "choice") == 0;
         p.min = json_object_get_double_member_with_default (o, "min", -G_MAXDOUBLE);
         p.max = json_object_get_double_member_with_default (o, "max", G_MAXDOUBLE);
+        p.step = json_object_get_double_member_with_default (o, "step", 0.01);
         p.options = g_array_new (FALSE, TRUE, sizeof (Option));
         if (p.is_choice) {
             const char *def = json_object_get_string_member_with_default (o, "default", "");
             JsonArray *opts = json_object_has_member (o, "options") ? json_object_get_array_member (o, "options") : NULL;
             for (guint j = 0; opts != NULL && j < json_array_get_length (opts); j++) {
                 JsonObject *oo = json_array_get_object_element (opts, j);
-                Option opt = { g_strdup (json_object_get_string_member_with_default (oo, "id", "")),
+                const char *oid = json_object_get_string_member_with_default (oo, "id", "");
+                Option opt = { g_strdup (oid),
+                               g_strdup (json_object_get_string_member_with_default (oo, "label", oid)),
                                parse_uniforms (json_object_has_member (oo, "uniforms") ? json_object_get_object_member (oo, "uniforms") : NULL) };
                 if (g_str_equal (opt.id, def)) p.choice = j;
                 g_array_append_val (p.options, opt);
@@ -232,11 +236,11 @@ eh_host_free (EhHost *h)
         Param *p = &g_array_index (h->params, Param, i);
         for (guint j = 0; j < p->options->len; j++) {
             Option *o = &g_array_index (p->options, Option, j);
-            g_free (o->id);
+            g_free (o->id); g_free (o->label);
             free_uniforms (o->uniforms);
         }
         g_array_free (p->options, TRUE);
-        g_free (p->id); g_free (p->uniform); g_free (p->builtin);
+        g_free (p->id); g_free (p->label); g_free (p->uniform); g_free (p->builtin);
     }
     for (guint i = 0; i < h->buffers->len; i++) g_free (g_array_index (h->buffers, Buffer, i).id);
     for (guint i = 0; i < h->passes->len; i++) {
@@ -289,6 +293,23 @@ eh_host_set (EhHost *h, const char *id, const char *value)
     }
     return FALSE;
 }
+
+/* ---------- parameter listing, for a settings UI ---------- */
+
+#define PARAM(h, i) (&g_array_index ((h)->params, Param, (i)))
+
+guint       eh_host_get_n_params      (EhHost *h)          { return h->params->len; }
+const char *eh_host_param_id          (EhHost *h, guint i) { return PARAM (h, i)->id; }
+const char *eh_host_param_label       (EhHost *h, guint i) { return PARAM (h, i)->label; }
+gboolean    eh_host_param_is_choice   (EhHost *h, guint i) { return PARAM (h, i)->is_choice; }
+double      eh_host_param_min         (EhHost *h, guint i) { return PARAM (h, i)->min; }
+double      eh_host_param_max         (EhHost *h, guint i) { return PARAM (h, i)->max; }
+double      eh_host_param_step        (EhHost *h, guint i) { return PARAM (h, i)->step; }
+double      eh_host_param_value       (EhHost *h, guint i) { return PARAM (h, i)->value; }
+guint       eh_host_param_choice      (EhHost *h, guint i) { return PARAM (h, i)->choice; }
+guint       eh_host_param_n_options   (EhHost *h, guint i) { return PARAM (h, i)->options->len; }
+const char *eh_host_param_option_id   (EhHost *h, guint i, guint j) { return g_array_index (PARAM (h, i)->options, Option, j).id; }
+const char *eh_host_param_option_label (EhHost *h, guint i, guint j) { return g_array_index (PARAM (h, i)->options, Option, j).label; }
 
 /* ---------- GL ---------- */
 

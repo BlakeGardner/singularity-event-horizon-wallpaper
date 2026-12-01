@@ -39,6 +39,7 @@ namespace EventHorizon {
         private int pixel_h = 0;
         private PauseMonitor pause = PauseMonitor.get_default();
         private ulong pause_handler = 0;
+        private ulong settings_handler = 0;
         private uint frames = 0;
         private uint debug_timer = 0;
 
@@ -74,6 +75,16 @@ namespace EventHorizon {
             if (host == null) {
                 error = load_error;
                 warning("event-horizon: %s", load_error);
+            }
+
+            if (host != null) {
+                var settings = Settings.get_default();
+                settings.apply_to(host);
+                settings_handler = settings.changed.connect((id, value) => {
+                    // A reset (null) follows explicit default values, so only those matter.
+                    if (value == null || host == null || !host.set(id, value)) return;
+                    area.queue_render();     // show it even while paused
+                });
             }
 
             area = new Gtk.GLArea();
@@ -160,6 +171,8 @@ namespace EventHorizon {
             stop_timer();
             if (pause_handler != 0) pause.disconnect(pause_handler);
             pause_handler = 0;
+            if (settings_handler != 0) Settings.get_default().disconnect(settings_handler);
+            settings_handler = 0;
             if (debug_timer != 0) Source.remove(debug_timer);
             debug_timer = 0;
             base.dispose();
