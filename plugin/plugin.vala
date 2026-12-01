@@ -33,6 +33,8 @@ public class EventHorizonPlugin : Object, Singularity.Plugin {
         string text = status;
         string? error = wallpapers != null ? wallpapers.first_error() : null;
         if (error != null) text += "\n\n" + error;
+        var pause = EventHorizon.PauseMonitor.get_default();
+        text += pause.paused ? "\n\nPaused: " + pause.reason + "." : "\n\nAnimating.";
         var label = new Gtk.Label(text);
         label.wrap = true;
         label.selectable = true;

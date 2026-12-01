@@ -3,7 +3,8 @@
 # installed under /opt/local on this machine.
 #   ./build.sh            compile into plugin/build
 #   ./build.sh install    compile, then copy into ~/.local/share/singularity/plugins/event-horizon
-# Installing does not enable the plugin.
+# Installing does not enable the plugin, and a running shell keeps the old
+# module until it restarts (kill -USR1 the singularity-desktop process).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,7 +22,10 @@ podman run --rm --userns=keep-id --security-opt label=disable \
 if [ "${1:-}" = install ]; then
     DEST="${XDG_DATA_HOME:-$HOME/.local/share}/singularity/plugins/event-horizon"
     mkdir -p "$DEST"
-    cp "$HERE/build/libevent-horizon.so" "$HERE/event-horizon.plugin" "$DEST/"
+    # Replace the module by rename, never in place: a running shell may have it mapped.
+    cp "$HERE/build/libevent-horizon.so" "$DEST/.libevent-horizon.so.new"
+    mv -f "$DEST/.libevent-horizon.so.new" "$DEST/libevent-horizon.so"
+    cp "$HERE/event-horizon.plugin" "$DEST/"
     rm -rf "$DEST/pack"
     cp -r "$REPO/pack" "$DEST/pack"
     echo "installed to $DEST"

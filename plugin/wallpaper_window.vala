@@ -18,20 +18,43 @@ namespace EventHorizon {
     }
 
     public class WallpaperWindow : Gtk.Window {
-        // One clock for every monitor, so they stay in step.
-        private static int64 epoch = 0;
+        // One animation clock for every monitor, so they stay in step. It only
+        // advances while frames are drawn, so a pause never makes it jump.
+        private static double clock_seconds = 0;
+        private static int64 clock_last = 0;
+        private static Gtk.CssProvider? css = null;
+
+        private static double advance_clock(double time_scale, bool paused) {
+            int64 now = get_monotonic_time();
+            if (clock_last != 0 && !paused)
+                clock_seconds += double.min((now - clock_last) / 1000000.0, 0.1) * time_scale;
+            clock_last = now;
+            return clock_seconds;
+        }
 
         private Gtk.GLArea area;
         private EhHost? host;
         private uint timer = 0;
         private int pixel_w = 0;
         private int pixel_h = 0;
+        private PauseMonitor pause = PauseMonitor.get_default();
+        private ulong pause_handler = 0;
+        private uint frames = 0;
+        private uint debug_timer = 0;
 
         /** Set when the pack could not be loaded or its shaders did not compile. */
         public string? error { get; private set; }
 
         public WallpaperWindow(Gdk.Monitor monitor, string pack_dir) {
-            if (epoch == 0) epoch = get_monotonic_time();
+            // An opaque black backdrop tells the compositor nothing shows through,
+            // so it can skip drawing (and asking frames from) whatever is below.
+            if (css == null) {
+                css = new Gtk.CssProvider();
+                css.load_from_string("window.event-horizon-wallpaper { background: black; }");
+                Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                    Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+            }
+            add_css_class("event-horizon-wallpaper");
 
             GtkLayerShell.init_for_window(this);
             GtkLayerShell.set_namespace(this, "event-horizon-wallpaper");
@@ -66,8 +89,26 @@ namespace EventHorizon {
             // Let every click fall through to whatever is underneath (the
             // shell's own desktop window), wherever the compositor stacks us.
             ((Gtk.Widget) this).realize.connect_after(pass_clicks_through);
-            map.connect_after(() => { pass_clicks_through(); start_timer(); });
+            map.connect_after(() => {
+                pass_clicks_through();
+                area.queue_render();      // always one frame, so a paused wallpaper is not blank
+                start_timer();
+            });
             unmap.connect(stop_timer);
+            pause_handler = pause.notify["paused"].connect(() => {
+                if (pause.paused) stop_timer();
+                else if (get_mapped()) start_timer();
+            });
+
+            // EVENT_HORIZON_DEBUG=1 prints how many frames were really drawn.
+            if (Environment.get_variable("EVENT_HORIZON_DEBUG") != null) {
+                debug_timer = Timeout.add_seconds(2, () => {
+                    print("event-horizon: %s %u frames in 2s%s\n", monitor.get_connector() ?? "?", frames,
+                          pause.paused ? " (paused: " + pause.reason + ")" : "");
+                    frames = 0;
+                    return Source.CONTINUE;
+                });
+            }
         }
 
         private void pass_clicks_through() {
@@ -97,13 +138,13 @@ namespace EventHorizon {
 
         private bool on_render(Gdk.GLContext context) {
             if (host == null || error != null) return false;
-            double seconds = (get_monotonic_time() - epoch) / 1000000.0;
-            host.render(seconds * host.get_time_scale(), pixel_w, pixel_h);
+            host.render(advance_clock(host.get_time_scale(), pause.paused), pixel_w, pixel_h);
+            frames++;
             return true;
         }
 
         private void start_timer() {
-            if (timer != 0 || host == null) return;
+            if (timer != 0 || host == null || pause.paused) return;
             timer = Timeout.add((uint) (1000.0 / host.get_fps()), () => {
                 area.queue_render();
                 return Source.CONTINUE;
@@ -117,6 +158,10 @@ namespace EventHorizon {
 
         public override void dispose() {
             stop_timer();
+            if (pause_handler != 0) pause.disconnect(pause_handler);
+            pause_handler = 0;
+            if (debug_timer != 0) Source.remove(debug_timer);
+            debug_timer = 0;
             base.dispose();
         }
     }
