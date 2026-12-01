@@ -52,7 +52,9 @@ int main(string[] args) {
                 status = 1;
                 app.quit();
             } else {
-                print("event-horizon: running %s\n", pack);
+                var pause = EventHorizon.PauseMonitor.get_default();
+                print("event-horizon: running %s (%s)\n", pack,
+                      pause.paused ? "paused: " + pause.reason : "animating");
             }
             return Source.REMOVE;
         });

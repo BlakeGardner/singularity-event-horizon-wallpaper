@@ -8,6 +8,7 @@ namespace EventHorizon {
 
     public class Settings : Object {
         private const string GROUP = "parameters";
+        private const string BEHAVIOUR = "behaviour";
 
         private static Settings? instance = null;
         public static Settings get_default() {
@@ -28,6 +29,26 @@ namespace EventHorizon {
                 file.load_from_file(path, KeyFileFlags.NONE);
             } catch (Error e) {
                 // no file yet: every parameter is at the pack's default
+            }
+        }
+
+        /**
+         * Whether to stop animating while on battery. On unless switched off.
+         * Not a pack parameter: it belongs to the host, and "Reset" leaves it alone.
+         */
+        public bool pause_on_battery {
+            get {
+                try {
+                    return file.get_boolean(BEHAVIOUR, "pause_on_battery");
+                } catch (Error e) {
+                    return true;
+                }
+            }
+            set {
+                if (pause_on_battery == value) return;
+                file.set_boolean(BEHAVIOUR, "pause_on_battery", value);
+                notify_property("pause-on-battery");
+                save_soon();
             }
         }
 
@@ -171,6 +192,27 @@ namespace EventHorizon {
                 resets.add(new ResetAction(() => { scale.set_value(default_value); }));
             }
         }
+
+        var battery_label = new Gtk.Label("Pause on battery");
+        battery_label.xalign = 0;
+        battery_label.hexpand = true;
+        var battery_switch = new Gtk.Switch();
+        battery_switch.valign = Gtk.Align.CENTER;
+        battery_switch.active = settings.pause_on_battery;
+        battery_switch.notify["active"].connect(() => { settings.pause_on_battery = battery_switch.active; });
+        battery_switch.update_property(Gtk.AccessibleProperty.LABEL, "Pause on battery", -1);
+        var battery_row = new Gtk.Box(Gtk.Orientation.HORIZONTAL, 12);
+        battery_row.append(battery_label);
+        battery_row.append(battery_switch);
+        var battery_note = new Gtk.Label("Holds a still frame while on battery. Reduce motion and power saver always pause it.");
+        battery_note.xalign = 0;
+        battery_note.wrap = true;
+        battery_note.add_css_class("dim-label");
+        battery_note.add_css_class("caption");
+        box.append(new Gtk.Separator(Gtk.Orientation.HORIZONTAL));
+        box.append(battery_row);
+        box.append(battery_note);
+        box.append(new Gtk.Separator(Gtk.Orientation.HORIZONTAL));
 
         var reset = new Gtk.Button.with_label("Reset to defaults");
         reset.halign = Gtk.Align.START;
