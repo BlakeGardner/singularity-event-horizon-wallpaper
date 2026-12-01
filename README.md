@@ -138,3 +138,7 @@ Shaders are fragment shaders with no `#version` line; the host adds one. They de
 - Stacking above the shell's wallpaper has only been tested on labwc.
 - Frame rate and render scale come from the pack and have no setting.
 - The battery and power-saver pauses have not been exercised on real battery power.
+
+## Licence
+
+Event Horizon is free software, released under the [GNU General Public License, version 3](LICENSE). That covers the plugin and the pack, shaders and still image included.
