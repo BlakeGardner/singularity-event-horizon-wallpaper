@@ -68,11 +68,16 @@ namespace EventHorizon {
 
         private void update() {
             string why = "";
-            if (Environment.get_variable("EVENT_HORIZON_NO_PAUSE") != null) why = "";
-            else if (gtk_settings != null && !gtk_settings.gtk_enable_animations) why = "animations are turned off";
-            else if (desktop_settings != null && desktop_settings.get_boolean("reduce-motion")) why = "Reduce motion is on";
-            else if (power.power_saver_enabled) why = "power saver is on";
-            else if (on_battery() && settings.pause_on_battery) why = "running on battery";
+            // EVENT_HORIZON_NO_PAUSE=1 keeps it animating regardless, for testing.
+            if (Environment.get_variable("EVENT_HORIZON_NO_PAUSE") == null) {
+                why = pause_reason(PauseFacts() {
+                    animations_enabled = gtk_settings == null || gtk_settings.gtk_enable_animations,
+                    reduce_motion = desktop_settings != null && desktop_settings.get_boolean("reduce-motion"),
+                    power_saver = power.power_saver_enabled,
+                    on_battery = on_battery(),
+                    pause_on_battery = settings.pause_on_battery
+                });
+            }
 
             if (why != reason) reason = why;
             if (paused != (why != "")) paused = why != "";

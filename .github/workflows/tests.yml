@@ -1,0 +1,43 @@
+name: Tests
+
+# Runs on every pull request that targets main.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Build and test
+    runs-on: ubuntu-latest
+    # Debian 13 packages gtk4-layer-shell; Ubuntu 24.04 does not.
+    container: debian:trixie
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            meson ninja-build valac gcc pkg-config \
+            libglib2.0-dev libjson-glib-dev libepoxy-dev \
+            libgtk-4-dev libgtk4-layer-shell-dev
+
+      # Singularity's development files are not packaged, so the shell plugin
+      # itself is not built here. The standalone program shares all of its code
+      # except the plugin wrapper, so this still compiles nearly everything.
+      - name: Configure
+        run: meson setup build plugin -Dplugin=disabled
+
+      - name: Build
+        run: meson compile -C build
+
+      - name: Test
+        run: meson test -C build --print-errorlogs

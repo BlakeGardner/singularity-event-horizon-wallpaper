@@ -91,6 +91,20 @@ LD_LIBRARY_PATH=/opt/local/lib plugin/build/event-horizon-wallpaper pack --setti
 
 Two environment variables help with testing: `EVENT_HORIZON_DEBUG=1` prints how many frames were actually drawn every two seconds, and `EVENT_HORIZON_FAKE_BATTERY=1` makes it behave as if on battery.
 
+## Tests
+
+Two parts are tested, and neither needs a GPU or a display:
+
+- **The manifest parser.** It runs inside the shell, so it is tested against broken packs: wrong JSON types, missing pieces, shader paths that leave the pack folder. It also loads the pack in this repository and checks that every default sits inside its range.
+- **The pause decision.** Every combination of reduced motion, power saver, battery and the "Pause on battery" switch.
+
+```bash
+cd plugin
+./build.sh test
+```
+
+GitHub Actions runs the same tests on every pull request against `main`. It builds with `-Dplugin=disabled`, which skips the shell plugin wrapper because Singularity's development files are not packaged; the standalone program and both test suites still build.
+
 ## How it works
 
 Each frame runs the passes listed in the manifest:
