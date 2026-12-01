@@ -1,0 +1,174 @@
+// One background-layer window per monitor, showing a shader pack in a GLArea.
+// Shared by the shell plugin (plugin.vala) and the standalone test (standalone.vala).
+
+namespace EventHorizon {
+
+    /** Where the pack is looked for, in order. Returns null if none has a wallpaper.json. */
+    public string? find_pack(out string tried) {
+        var dirs = new GenericArray<string>();
+        string? env = Environment.get_variable("EVENT_HORIZON_PACK");
+        if (env != null && env != "") dirs.add(env);
+        dirs.add(Path.build_filename(Environment.get_user_data_dir(), "singularity", "plugins", "event-horizon", "pack"));
+        foreach (unowned string d in Environment.get_system_data_dirs())
+            dirs.add(Path.build_filename(d, "singularity", "plugins", "event-horizon", "pack"));
+        tried = string.joinv("\n", dirs.data);
+        foreach (unowned string d in dirs.data)
+            if (FileUtils.test(Path.build_filename(d, "wallpaper.json"), FileTest.IS_REGULAR)) return d;
+        return null;
+    }
+
+    public class WallpaperWindow : Gtk.Window {
+        // One clock for every monitor, so they stay in step.
+        private static int64 epoch = 0;
+
+        private Gtk.GLArea area;
+        private EhHost? host;
+        private uint timer = 0;
+        private int pixel_w = 0;
+        private int pixel_h = 0;
+
+        /** Set when the pack could not be loaded or its shaders did not compile. */
+        public string? error { get; private set; }
+
+        public WallpaperWindow(Gdk.Monitor monitor, string pack_dir) {
+            if (epoch == 0) epoch = get_monotonic_time();
+
+            GtkLayerShell.init_for_window(this);
+            GtkLayerShell.set_namespace(this, "event-horizon-wallpaper");
+            GtkLayerShell.set_monitor(this, monitor);
+            GtkLayerShell.set_layer(this, GtkLayerShell.Layer.BACKGROUND);
+            GtkLayerShell.set_keyboard_mode(this, GtkLayerShell.KeyboardMode.NONE);
+            GtkLayerShell.set_anchor(this, GtkLayerShell.Edge.TOP, true);
+            GtkLayerShell.set_anchor(this, GtkLayerShell.Edge.BOTTOM, true);
+            GtkLayerShell.set_anchor(this, GtkLayerShell.Edge.LEFT, true);
+            GtkLayerShell.set_anchor(this, GtkLayerShell.Edge.RIGHT, true);
+            GtkLayerShell.set_exclusive_zone(this, -1);
+            decorated = false;
+            focusable = false;
+
+            string? load_error;
+            host = EhHost.load(pack_dir, out load_error);
+            if (host == null) {
+                error = load_error;
+                warning("event-horizon: %s", load_error);
+            }
+
+            area = new Gtk.GLArea();
+            area.auto_render = false;     // we pace the frames ourselves
+            area.can_target = false;
+            area.focusable = false;
+            area.realize.connect(on_area_realize);
+            area.unrealize.connect(on_area_unrealize);
+            area.resize.connect((w, h) => { pixel_w = w; pixel_h = h; });
+            area.render.connect(on_render);
+            set_child(area);
+
+            // Let every click fall through to whatever is underneath (the
+            // shell's own desktop window), wherever the compositor stacks us.
+            ((Gtk.Widget) this).realize.connect_after(pass_clicks_through);
+            map.connect_after(() => { pass_clicks_through(); start_timer(); });
+            unmap.connect(stop_timer);
+        }
+
+        private void pass_clicks_through() {
+            var surface = get_surface();
+            if (surface != null) surface.set_input_region(new Cairo.Region());
+        }
+
+        private void on_area_realize() {
+            area.make_current();
+            if (area.get_error() != null) {
+                error = area.get_error().message;
+                warning("event-horizon: no GL context: %s", error);
+                return;
+            }
+            if (host == null) return;
+            string? gl_error;
+            if (!host.realize(out gl_error)) {
+                error = gl_error;
+                warning("event-horizon: %s", gl_error);
+            }
+        }
+
+        private void on_area_unrealize() {
+            area.make_current();
+            if (area.get_error() == null && host != null) host.unrealize();
+        }
+
+        private bool on_render(Gdk.GLContext context) {
+            if (host == null || error != null) return false;
+            double seconds = (get_monotonic_time() - epoch) / 1000000.0;
+            host.render(seconds * host.get_time_scale(), pixel_w, pixel_h);
+            return true;
+        }
+
+        private void start_timer() {
+            if (timer != 0 || host == null) return;
+            timer = Timeout.add((uint) (1000.0 / host.get_fps()), () => {
+                area.queue_render();
+                return Source.CONTINUE;
+            });
+        }
+
+        private void stop_timer() {
+            if (timer != 0) Source.remove(timer);
+            timer = 0;
+        }
+
+        public override void dispose() {
+            stop_timer();
+            base.dispose();
+        }
+    }
+
+    /** Owns one WallpaperWindow per monitor and follows monitor hot-plug. */
+    public class WallpaperSet : Object {
+        private GenericArray<WallpaperWindow> windows = new GenericArray<WallpaperWindow>();
+        private ListModel? monitors;
+        private ulong monitors_handler = 0;
+        private uint rebuild_source = 0;
+        private string pack_dir;
+
+        public WallpaperSet(string pack_dir) {
+            this.pack_dir = pack_dir;
+            var display = Gdk.Display.get_default();
+            if (display == null) return;
+            monitors = display.get_monitors();
+            // On hot-plug the shell re-creates its own background windows a moment
+            // later; wait so ours are mapped after them and stay on top.
+            monitors_handler = monitors.items_changed.connect(() => {
+                if (rebuild_source != 0) return;
+                rebuild_source = Timeout.add(500, () => { rebuild_source = 0; rebuild(); return Source.REMOVE; });
+            });
+            rebuild();
+        }
+
+        /** The first error any window hit, or null when all is well. */
+        public string? first_error() {
+            foreach (var w in windows.data) if (w.error != null) return w.error;
+            return null;
+        }
+
+        private void rebuild() {
+            clear();
+            for (uint i = 0; i < monitors.get_n_items(); i++) {
+                var window = new WallpaperWindow((Gdk.Monitor) monitors.get_item(i), pack_dir);
+                window.present();
+                windows.add(window);
+            }
+        }
+
+        private void clear() {
+            foreach (var w in windows.data) w.destroy();
+            windows.remove_range(0, windows.length);
+        }
+
+        public void close() {
+            if (monitors != null && monitors_handler != 0) monitors.disconnect(monitors_handler);
+            monitors_handler = 0;
+            if (rebuild_source != 0) Source.remove(rebuild_source);
+            rebuild_source = 0;
+            clear();
+        }
+    }
+}

@@ -1,0 +1,5 @@
+[Plugin]
+Module=event-horizon
+Name=Event Horizon Wallpaper
+Description=Animated wallpaper: a black hole bending the light of its accretion disk. Runs a shader pack on the background layer.
+Builtin=false

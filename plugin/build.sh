@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Build the plugin in the Singularity build container, against the Singularity
+# installed under /opt/local on this machine.
+#   ./build.sh            compile into plugin/build
+#   ./build.sh install    compile, then copy into ~/.local/share/singularity/plugins/event-horizon
+# Installing does not enable the plugin.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(dirname "$HERE")"
+IMAGE="${IMAGE:-localhost/singularity-build:sid}"
+PREFIX="${SINGULARITY_PREFIX:-/opt/local}"
+
+podman run --rm --userns=keep-id --security-opt label=disable \
+    -e HOME=/tmp -e PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" \
+    -v "$REPO:/work" -v "$PREFIX:$PREFIX:ro" -w /work/plugin \
+    "$IMAGE" sh -c '
+        [ -d build ] || meson setup build --buildtype=release >/dev/null
+        ninja -C build'
+
+if [ "${1:-}" = install ]; then
+    DEST="${XDG_DATA_HOME:-$HOME/.local/share}/singularity/plugins/event-horizon"
+    mkdir -p "$DEST"
+    cp "$HERE/build/libevent-horizon.so" "$HERE/event-horizon.plugin" "$DEST/"
+    rm -rf "$DEST/pack"
+    cp -r "$REPO/pack" "$DEST/pack"
+    echo "installed to $DEST"
+fi
