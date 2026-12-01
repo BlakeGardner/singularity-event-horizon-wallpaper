@@ -12,6 +12,7 @@ The disk turns slowly, faster toward the centre, and the camera drifts around it
 |---|---|
 | `pack/` | The wallpaper itself: a manifest, four GLSL shaders and a still image. Plain text, nothing compiled. |
 | `plugin/` | A Singularity shell plugin that runs a pack as the desktop wallpaper. |
+| `ci/` | The script that builds the release archives. |
 
 The plugin contains nothing specific to Event Horizon. It reads `pack/wallpaper.json`, compiles the shaders it lists on your GPU driver, and runs the passes in order.
 
@@ -103,13 +104,37 @@ cd plugin
 ./build.sh test
 ```
 
-GitHub Actions runs the same tests on every pull request against `main` and on every push to it. It builds with `-Dplugin=disabled`, which skips the shell plugin wrapper because Singularity's development files are not packaged; the standalone program and both test suites still build.
+GitHub Actions runs the same tests on every pull request against `main` and on every push to it, on Debian 13 and Ubuntu 26.04. It builds the whole plugin, against a libsingularity built from source in the same job.
 
 ## Releases
 
-Pushing a tag such as `v0.1.0` runs the tests and, if they pass, publishes a GitHub release with the shader pack attached as an archive. The tag has to match the version in `plugin/meson.build`.
+Pushing a tag such as `v0.1.0` builds and tests the plugin on Debian 13 and Ubuntu 26.04 and, if both pass, publishes a GitHub release. The tag has to match the version in `plugin/meson.build`.
 
-Releases carry no compiled plugin. It links against the Singularity installed on your machine, so build it there.
+Each release carries:
+
+| File | What it is |
+|---|---|
+| `event-horizon-VERSION-debian-trixie-x86_64.tar.gz` | The plugin, built on Debian 13. |
+| `event-horizon-VERSION-ubuntu-resolute-x86_64.tar.gz` | The plugin, built on Ubuntu 26.04. |
+| `event-horizon-pack-TAG.tar.gz` | The shader pack on its own. |
+
+To install a prebuilt plugin, unpack it into your plugins folder, then [enable it](#enable-it):
+
+```bash
+mkdir -p ~/.local/share/singularity/plugins
+```
+
+```bash
+tar -xzf event-horizon-*-x86_64.tar.gz -C ~/.local/share/singularity/plugins
+```
+
+Singularity has no stable plugin interface yet. Each archive has a `BUILD-INFO` file naming the libsingularity commit it was built against; if your Singularity is much newer or older and the plugin fails to load, build from source instead.
+
+The builds come from `ci/build-release.sh`, which runs in a clean container and builds libsingularity from source first. You can run it yourself:
+
+```bash
+podman run --rm -v "$PWD:/work" -w /work debian:trixie ci/build-release.sh
+```
 
 ## How it works
 
