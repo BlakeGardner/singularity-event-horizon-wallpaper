@@ -1,0 +1,2 @@
+option('plugin', type: 'feature', value: 'auto',
+  description: 'Build the Singularity shell plugin (needs Singularity development files)')
