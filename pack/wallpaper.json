@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "id": "event-horizon",
+  "name": "Event Horizon",
+  "description": "A black hole bending the light of its accretion disk and the stars behind it.",
+  "still": "still.png",
+  "fps": 30,
+  "scale": 0.75,
+  "parameters": [
+    {"id": "palette", "label": "Palette", "type": "choice", "default": "ember", "options": [
+        {"id": "ember", "label": "Ember", "uniforms": {"uHot": [1.0, 0.62, 0.26], "uCool": [0.62, 0.13, 0.04]}},
+        {"id": "ion", "label": "Ion", "uniforms": {"uHot": [0.45, 0.78, 1.0], "uCool": [0.08, 0.16, 0.55]}},
+        {"id": "violet", "label": "Violet", "uniforms": {"uHot": [0.95, 0.55, 1.0], "uCool": [0.3, 0.08, 0.55]}},
+        {"id": "verdant", "label": "Verdant", "uniforms": {"uHot": [0.6, 1.0, 0.78], "uCool": [0.04, 0.3, 0.3]}},
+        {"id": "mono", "label": "Mono", "uniforms": {"uHot": [0.95, 0.95, 1.0], "uCool": [0.22, 0.23, 0.27]}}
+    ]},
+    {"id": "tilt", "label": "Tilt", "type": "float", "min": 1, "max": 40, "step": 0.5, "default": 9, "uniform": "uTilt"},
+    {"id": "roll", "label": "Roll", "type": "float", "min": -45, "max": 45, "step": 1, "default": -14, "uniform": "uRoll"},
+    {"id": "distance", "label": "Distance", "type": "float", "min": 12, "max": 60, "step": 0.5, "default": 26, "uniform": "uDist"},
+    {"id": "offset_x", "label": "Position X", "type": "float", "min": -0.8, "max": 0.8, "step": 0.01, "default": 0.22, "uniform": "uOffsetX"},
+    {"id": "offset_y", "label": "Position Y", "type": "float", "min": -0.8, "max": 0.8, "step": 0.01, "default": 0.06, "uniform": "uOffsetY"},
+    {"id": "disk_size", "label": "Disk size", "type": "float", "min": 5, "max": 20, "step": 0.5, "default": 11, "uniform": "uDiskOut"},
+    {"id": "brightness", "label": "Brightness", "type": "float", "min": 0.2, "max": 2.5, "step": 0.05, "default": 1, "uniform": "uBright"},
+    {"id": "bloom", "label": "Bloom", "type": "float", "min": 0, "max": 2, "step": 0.05, "default": 0.8, "uniform": "uBloom"},
+    {"id": "doppler", "label": "Doppler", "type": "float", "min": 0, "max": 1, "step": 0.05, "default": 0.55, "uniform": "uDoppler"},
+    {"id": "turbulence", "label": "Turbulence", "type": "float", "min": 0, "max": 1, "step": 0.05, "default": 0.8, "uniform": "uDetail"},
+    {"id": "stars", "label": "Stars", "type": "float", "min": 0, "max": 2, "step": 0.05, "default": 1, "uniform": "uStars"},
+    {"id": "nebula", "label": "Nebula", "type": "float", "min": 0, "max": 3, "step": 0.05, "default": 0, "uniform": "uNebula"},
+    {"id": "speed", "label": "Speed", "type": "float", "min": 0, "max": 4, "step": 0.05, "default": 1, "builtin": "time_scale"}
+  ],
+  "buffers": [
+    {"id": "scene", "scale": 1, "format": "rgba16f"},
+    {"id": "bloom0", "scale": 0.5, "format": "rgba16f"},
+    {"id": "bloom1", "scale": 0.25, "format": "rgba16f"},
+    {"id": "bloom2", "scale": 0.125, "format": "rgba16f"},
+    {"id": "bloom3", "scale": 0.0625, "format": "rgba16f"},
+    {"id": "bloom4", "scale": 0.03125, "format": "rgba16f"},
+    {"id": "bloom5", "scale": 0.015625, "format": "rgba16f"}
+  ],
+  "passes": [
+    {"shader": "shaders/scene.frag", "target": "scene"},
+    {"shader": "shaders/bloom_down.frag", "target": "bloom0", "inputs": {"uTex": "scene"}, "uniforms": {"uThresh": 0.55}},
+    {"shader": "shaders/bloom_down.frag", "target": "bloom1", "inputs": {"uTex": "bloom0"}, "uniforms": {"uThresh": 0}},
+    {"shader": "shaders/bloom_down.frag", "target": "bloom2", "inputs": {"uTex": "bloom1"}, "uniforms": {"uThresh": 0}},
+    {"shader": "shaders/bloom_down.frag", "target": "bloom3", "inputs": {"uTex": "bloom2"}, "uniforms": {"uThresh": 0}},
+    {"shader": "shaders/bloom_down.frag", "target": "bloom4", "inputs": {"uTex": "bloom3"}, "uniforms": {"uThresh": 0}},
+    {"shader": "shaders/bloom_down.frag", "target": "bloom5", "inputs": {"uTex": "bloom4"}, "uniforms": {"uThresh": 0}},
+    {"shader": "shaders/bloom_up.frag", "target": "bloom4", "inputs": {"uTex": "bloom5"}, "uniforms": {"uGain": 0.7}, "blend": "add"},
+    {"shader": "shaders/bloom_up.frag", "target": "bloom3", "inputs": {"uTex": "bloom4"}, "uniforms": {"uGain": 0.7}, "blend": "add"},
+    {"shader": "shaders/bloom_up.frag", "target": "bloom2", "inputs": {"uTex": "bloom3"}, "uniforms": {"uGain": 0.7}, "blend": "add"},
+    {"shader": "shaders/bloom_up.frag", "target": "bloom1", "inputs": {"uTex": "bloom2"}, "uniforms": {"uGain": 0.7}, "blend": "add"},
+    {"shader": "shaders/bloom_up.frag", "target": "bloom0", "inputs": {"uTex": "bloom1"}, "uniforms": {"uGain": 0.7}, "blend": "add"},
+    {"shader": "shaders/composite.frag", "target": "screen", "inputs": {"uTex": "scene", "uBloomTex": "bloom0"}}
+  ]
+}

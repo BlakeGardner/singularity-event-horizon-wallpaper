@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Event Horizon Wallpaper</title>
+<!--
+  Tuning tool and reference host for the shader pack in pack/.
+  It does what a native host has to do: read wallpaper.json, compile the
+  listed fragment shaders, allocate the buffers, run the passes in order and
+  feed them the standard uniforms (uResolution, uTime) plus the parameters.
+  Nothing about the look lives in this file. Serve it over http (fetch needs it):
+      python3 -m http.server 8417 --bind 127.0.0.1
+-->
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
+    font: 13px/1.4 system-ui, "Inter", "Cantarell", sans-serif; color: #e8e8ee; }
+  canvas#gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  /* ---- mock Singularity shell, only to judge the wallpaper in context ---- */
+  #shell { position: fixed; inset: 0; pointer-events: none; transition: opacity .3s; }
+  #shell.off { opacity: 0; }
+  #panel { position: absolute; top: 0; left: 0; right: 0; height: 30px; display: flex;
+    align-items: center; justify-content: space-between; padding: 0 14px;
+    font-weight: 600; font-size: 13px; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+  #panel span { opacity: .92; }
+  #panel .right { display: flex; gap: 14px; font-weight: 500; }
+  #dock { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 10px; padding: 8px 10px; border-radius: 20px;
+    background: rgba(28,28,34,.45); backdrop-filter: blur(24px) saturate(1.4);
+    border: 1px solid rgba(255,255,255,.10); box-shadow: 0 10px 40px rgba(0,0,0,.45); }
+  #dock i { width: 48px; height: 48px; border-radius: 12px; display: block;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 2px 6px rgba(0,0,0,.35); }
+
+  /* ---- tuning panel ---- */
+  #ui { position: fixed; top: 44px; right: 14px; width: 270px; max-height: calc(100% - 140px);
+    overflow: auto; padding: 12px 14px; border-radius: 14px;
+    background: rgba(18,18,24,.72); backdrop-filter: blur(20px);
+    border: 1px solid rgba(255,255,255,.10); transition: opacity .2s, transform .2s; }
+  #ui.off { opacity: 0; transform: translateX(12px); pointer-events: none; }
+  #ui h1 { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 8px;
+    opacity: .7; font-weight: 600; display: flex; justify-content: space-between; gap: 8px; }
+  #ui h2 { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; opacity: .5;
+    margin: 12px 0 4px; font-weight: 600; }
+  .row { display: grid; grid-template-columns: 84px 1fr 38px; gap: 8px; align-items: center; height: 24px; }
+  .row output { text-align: right; opacity: .6; font-variant-numeric: tabular-nums; font-size: 11px; }
+  input[type=range] { width: 100%; accent-color: #ff9d4d; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  button { font: inherit; color: inherit; background: rgba(255,255,255,.08);
+    border: 1px solid rgba(255,255,255,.10); border-radius: 8px; padding: 4px 9px; cursor: pointer; }
+  button:hover { background: rgba(255,255,255,.16); }
+  button.on { background: rgba(255,157,77,.28); border-color: rgba(255,157,77,.6); }
+  #hint { position: fixed; left: 14px; bottom: 12px; opacity: .45; font-size: 11px;
+    text-shadow: 0 1px 3px #000; transition: opacity .3s; }
+  #err { position: fixed; inset: 0; display: none; place-items: center; padding: 40px; white-space: pre-wrap;
+    font-family: monospace; color: #ff8a8a; background: #100; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="shell">
+  <div id="panel">
+    <span>Singularity</span>
+    <span id="clock"></span>
+    <span class="right"><span>◐</span><span>⏻</span></span>
+  </div>
+  <div id="dock"></div>
+</div>
+
+<div id="ui">
+  <h1><span id="name"></span><span id="fps"></span></h1>
+  <h2>Look</h2>
+  <div id="params"></div>
+  <h2>Cost</h2>
+  <div class="chips" id="cost"></div>
+  <h2>View</h2>
+  <div class="chips">
+    <button id="bShell">Mock shell</button>
+    <button id="bPause">Pause</button>
+    <button id="bCopy">Copy settings</button>
+    <button id="bReset">Reset</button>
+  </div>
+</div>
+<div id="hint">H — hide controls · D — mock shell · Space — pause · F — fullscreen</div>
+<div id="err"></div>
+
+<script>
+(async () => {
+  const PACK = 'pack/';
+  const $ = id => document.getElementById(id);
+  const fail = msg => { const e = $('err'); e.style.display = 'grid'; e.textContent = msg; };
+  const canvas = $('gl');
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+  if (!gl) return fail('WebGL 2 is not available in this browser.');
+
+  // ---------- load the pack ----------
+  let manifest; const sources = {};
+  try {
+    const get = async path => { const r = await fetch(PACK + path); if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`); return r; };
+    manifest = await (await get('wallpaper.json')).json();
+    if (manifest.format !== 1) throw new Error(`unsupported pack format ${manifest.format}`);
+    await Promise.all([...new Set(manifest.passes.map(p => p.shader))].map(async path => sources[path] = await (await get(path)).text()));
+  } catch (e) { return fail('Could not load the shader pack from ' + PACK + '\n' + e.message + '\n\nServe this folder over http; file:// cannot fetch.'); }
+  document.title = manifest.name + ' Wallpaper';
+  $('name').textContent = manifest.name;
+
+  // ---------- programs: the host supplies the version line and the vertex stage ----------
+  const HEADER = '#version 300 es\nprecision highp float;\nprecision highp sampler2D;\n#line 1\n';
+  const VS = '#version 300 es\nlayout(location = 0) in vec2 a; void main(){ gl_Position = vec4(a, 0., 1.); }';
+  const compile = (type, src, name) => {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(name + '\n' + gl.getShaderInfoLog(s));
+    return s;
+  };
+  const programs = {};
+  try {
+    for (const [path, src] of Object.entries(sources)) {
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, VS, 'vertex'));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, HEADER + src, path));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(path + '\n' + gl.getProgramInfoLog(p));
+      const locs = {};
+      programs[path] = { p, u: n => n in locs ? locs[n] : (locs[n] = gl.getUniformLocation(p, n)) };
+    }
+  } catch (e) { return fail('Shader error in ' + e.message); }
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const setUniform = (prog, name, v) => {
+    const loc = prog.u(name); if (loc === null) return;
+    if (typeof v === 'number') gl.uniform1f(loc, v);
+    else gl['uniform' + v.length + 'fv'](loc, v);
+  };
+
+  // ---------- buffers ----------
+  const hdr = !!gl.getExtension('EXT_color_buffer_float');   // without it rgba16f buffers fall back to 8-bit
+  const buffers = {};
+  const makeBuffer = (spec, w, h) => {
+    const float = spec.format === 'rgba16f' && hdr;
+    const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, float ? gl.RGBA16F : gl.RGBA8, w, h, 0, gl.RGBA, float ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+                          [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    const fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return { tex, fbo, w, h };
+  };
+  const allocate = (w, h) => {
+    canvas.width = w; canvas.height = h;
+    for (const b of Object.values(buffers)) { gl.deleteTexture(b.tex); gl.deleteFramebuffer(b.fbo); }
+    for (const spec of manifest.buffers)
+      buffers[spec.id] = makeBuffer(spec, Math.max(2, Math.round(w * spec.scale)), Math.max(2, Math.round(h * spec.scale)));
+  };
+
+  // ---------- parameters (from the manifest) and page settings (this tool only) ----------
+  const defaults = Object.fromEntries(manifest.parameters.map(p => [p.id, p.default]));
+  const pageDefaults = { scale: manifest.scale ?? 1, fpsCap: manifest.fps ?? 30, shell: true };
+  const KEY = 'eh-pack:' + manifest.id;
+  let P = { ...defaults }, V = { ...pageDefaults };
+  try { const s = JSON.parse(localStorage.getItem(KEY) || '{}'); Object.assign(P, s.params); Object.assign(V, s.page); } catch {}
+  for (const p of manifest.parameters)   // drop saved values the manifest no longer allows
+    if (p.type === 'choice' ? !p.options.some(o => o.id === P[p.id]) : typeof P[p.id] !== 'number') P[p.id] = p.default;
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ params: P, page: V })); } catch {} };
+
+  // ---------- one frame ----------
+  const renderFrame = time => {
+    for (const pass of manifest.passes) {
+      const prog = programs[pass.shader];
+      const dst = pass.target === 'screen' ? null : buffers[pass.target];
+      const w = dst ? dst.w : canvas.width, h = dst ? dst.h : canvas.height;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dst ? dst.fbo : null);
+      gl.viewport(0, 0, w, h);
+      gl.useProgram(prog.p);
+      gl.uniform2f(prog.u('uResolution'), w, h);
+      gl.uniform1f(prog.u('uTime'), time);
+      for (const p of manifest.parameters) {
+        if (p.type === 'choice') { const o = p.options.find(o => o.id === P[p.id]); for (const [n, v] of Object.entries(o.uniforms || {})) setUniform(prog, n, v); }
+        else if (p.uniform) setUniform(prog, p.uniform, P[p.id]);
+      }
+      for (const [n, v] of Object.entries(pass.uniforms || {})) setUniform(prog, n, v);
+      Object.entries(pass.inputs || {}).forEach(([n, id], unit) => {
+        gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, buffers[id].tex); gl.uniform1i(prog.u(n), unit);
+      });
+      if (pass.blend === 'add') { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); } else gl.disable(gl.BLEND);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+  };
+
+  // ---------- UI ----------
+  const chips = (host, items, isOn, pick) => {
+    const draw = () => host.replaceChildren(...items.map(([label, val]) => {
+      const b = document.createElement('button'); b.textContent = label;
+      b.className = isOn(val) ? 'on' : '';
+      b.onclick = () => { pick(val); save(); draw(); };
+      return b;
+    }));
+    draw(); return draw;
+  };
+  const buildParams = () => $('params').replaceChildren(...manifest.parameters.map(p => {
+    if (p.type === 'choice') {
+      const host = document.createElement('div'); host.className = 'chips'; host.style.marginBottom = '6px';
+      chips(host, p.options.map(o => [o.label, o.id]), v => P[p.id] === v, v => P[p.id] = v);
+      return host;
+    }
+    const digits = p.step < 1 ? 2 : 0;
+    const row = document.createElement('label'); row.className = 'row';
+    const name = document.createElement('span'); name.textContent = p.label;
+    const inp = Object.assign(document.createElement('input'), { type: 'range', id: 'p-' + p.id, min: p.min, max: p.max, step: p.step, value: P[p.id] });
+    const out = document.createElement('output'); out.textContent = P[p.id].toFixed(digits);
+    inp.oninput = () => { P[p.id] = +inp.value; out.textContent = P[p.id].toFixed(digits); save(); };
+    row.append(name, inp, out); return row;
+  }));
+  buildParams();
+  const drawCost = chips($('cost'),
+    [['½ res', .5], ['¾ res', .75], ['Full res', 1], ['30 fps', 'f30'], ['60 fps', 'f60']],
+    v => typeof v === 'number' ? V.scale === v : V.fpsCap === +v.slice(1),
+    v => { if (typeof v === 'number') { V.scale = v; resize(); } else V.fpsCap = +v.slice(1); });
+
+  const applyShell = () => { $('shell').classList.toggle('off', !V.shell); $('bShell').classList.toggle('on', V.shell); };
+  $('bShell').onclick = () => { V.shell = !V.shell; applyShell(); save(); };
+  let paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $('bPause').classList.toggle('on', paused);
+  const togglePause = () => { paused = !paused; $('bPause').classList.toggle('on', paused); };
+  $('bPause').onclick = togglePause;
+  $('bReset').onclick = () => { P = { ...defaults }; V = { ...pageDefaults }; save(); buildParams(); drawCost(); applyShell(); resize(); };
+  $('bCopy').onclick = async () => {
+    const text = JSON.stringify(P, null, 2);   // parameter values keyed by manifest id
+    try { await navigator.clipboard.writeText(text); $('bCopy').textContent = 'Copied'; }
+    catch { console.log(text); $('bCopy').textContent = 'See console'; }
+    setTimeout(() => $('bCopy').textContent = 'Copy settings', 1200);
+  };
+  addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT') return;
+    const k = e.key.toLowerCase();
+    if (k === 'h') { $('ui').classList.toggle('off'); $('hint').style.opacity = $('ui').classList.contains('off') ? 0 : ''; }
+    else if (k === 'd') $('bShell').click();
+    else if (k === ' ') { e.preventDefault(); togglePause(); }
+    else if (k === 'f') (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())?.catch?.(() => {});
+  });
+
+  // mock dock + clock
+  const dockColors = ['#ff9d4d','#5aa9ff','#7be0a4','#c58bff','#ff6b81','#ffd166','#9aa3b2'];
+  $('dock').append(...dockColors.map(c => { const i = document.createElement('i');
+    i.style.background = `linear-gradient(160deg, ${c}, color-mix(in srgb, ${c} 55%, #000))`; return i; }));
+  const tick = () => $('clock').textContent = new Date().toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  tick(); setInterval(tick, 10000);
+  applyShell();
+
+  // ---------- loop ----------
+  function resize(){
+    const dpr = Math.min(devicePixelRatio || 1, 2) * V.scale;
+    const w = Math.max(2, Math.round(innerWidth * dpr)), h = Math.max(2, Math.round(innerHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h || !Object.keys(buffers).length) allocate(w, h);
+  }
+  addEventListener('resize', resize); resize();
+
+  const timeScale = () => { const p = manifest.parameters.find(p => p.builtin === 'time_scale'); return p ? P[p.id] : 1; };
+  let simTime = 0, last = performance.now(), lastDraw = 0, frames = 0, fpsT = last;
+  function frame(now){
+    requestAnimationFrame(frame);
+    if (now - lastDraw < 1000 / V.fpsCap - 2) return;
+    const dt = Math.min((now - last) / 1000, .1); last = now; lastDraw = now;
+    if (!paused) simTime += dt * timeScale();
+    renderFrame(simTime);
+    frames++;
+    if (now - fpsT > 1000) { $('fps').textContent = `${frames} fps · ${canvas.width}×${canvas.height}`; frames = 0; fpsT = now; }
+  }
+  requestAnimationFrame(frame);
+
+  // Render one frame at an exact size with the current parameters, as a PNG blob.
+  // Used to produce the pack's still image:  await EH.still(3840, 2160)
+  window.EH = { manifest, still: (w, h, time = 20) => new Promise(done => {
+    allocate(w, h); renderFrame(time);
+    canvas.toBlob(blob => { allocate(2, 2); resize(); done(blob); }, 'image/png');
+  }) };
+})();
+</script>
+</body>
+</html>
