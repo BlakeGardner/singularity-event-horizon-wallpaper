@@ -7,7 +7,7 @@
   "fps": 30,
   "scale": 0.75,
   "parameters": [
-    {"id": "palette", "label": "Palette", "type": "choice", "default": "ember", "options": [
+    {"id": "palette", "label": "Palette", "type": "choice", "default": "mono", "options": [
         {"id": "ember", "label": "Ember", "uniforms": {"uHot": [1.0, 0.62, 0.26], "uCool": [0.62, 0.13, 0.04]}},
         {"id": "ion", "label": "Ion", "uniforms": {"uHot": [0.45, 0.78, 1.0], "uCool": [0.08, 0.16, 0.55]}},
         {"id": "violet", "label": "Violet", "uniforms": {"uHot": [0.95, 0.55, 1.0], "uCool": [0.3, 0.08, 0.55]}},
@@ -19,14 +19,14 @@
     {"id": "distance", "label": "Distance", "type": "float", "min": 12, "max": 60, "step": 0.5, "default": 26, "uniform": "uDist"},
     {"id": "offset_x", "label": "Position X", "type": "float", "min": -0.8, "max": 0.8, "step": 0.01, "default": 0, "uniform": "uOffsetX"},
     {"id": "offset_y", "label": "Position Y", "type": "float", "min": -0.8, "max": 0.8, "step": 0.01, "default": 0, "uniform": "uOffsetY"},
-    {"id": "disk_size", "label": "Disk size", "type": "float", "min": 5, "max": 20, "step": 0.5, "default": 11, "uniform": "uDiskOut"},
+    {"id": "disk_size", "label": "Disk size", "type": "float", "min": 5, "max": 20, "step": 0.5, "default": 15.22, "uniform": "uDiskOut"},
     {"id": "brightness", "label": "Brightness", "type": "float", "min": 0.2, "max": 2.5, "step": 0.05, "default": 1, "uniform": "uBright"},
     {"id": "bloom", "label": "Bloom", "type": "float", "min": 0, "max": 2, "step": 0.05, "default": 0.8, "uniform": "uBloom"},
     {"id": "doppler", "label": "Doppler", "type": "float", "min": 0, "max": 1, "step": 0.05, "default": 0.55, "uniform": "uDoppler"},
     {"id": "turbulence", "label": "Turbulence", "type": "float", "min": 0, "max": 1, "step": 0.05, "default": 0.8, "uniform": "uDetail"},
     {"id": "stars", "label": "Stars", "type": "float", "min": 0, "max": 2, "step": 0.05, "default": 1, "uniform": "uStars"},
     {"id": "nebula", "label": "Nebula", "type": "float", "min": 0, "max": 3, "step": 0.05, "default": 0, "uniform": "uNebula"},
-    {"id": "speed", "label": "Speed", "type": "float", "min": 0, "max": 4, "step": 0.05, "default": 1, "builtin": "time_scale"}
+    {"id": "speed", "label": "Speed", "type": "float", "min": 0, "max": 4, "step": 0.05, "default": 0.4118, "builtin": "time_scale"}
   ],
   "buffers": [
     {"id": "scene", "scale": 1, "format": "rgba16f"},

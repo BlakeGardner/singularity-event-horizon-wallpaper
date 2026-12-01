@@ -1,5 +1,5 @@
-/* Shader-pack host. Mirrors viewer/src/render.rs and index.html: the pack's
- * look lives entirely in its manifest and GLSL; this only runs it. */
+/* Shader-pack host. The pack's look lives entirely in its manifest and GLSL;
+ * this only runs it. */
 
 #include "pack_host.h"
 

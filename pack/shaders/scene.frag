@@ -103,8 +103,11 @@ vec4 disk(vec3 hit, vec3 rayDir){
 }
 
 void main(){
-  vec2 uv = (gl_FragCoord.xy*2. - uResolution) / uResolution.y;
-  uv -= vec2(uOffsetX, uOffsetY) * vec2(uResolution.x/uResolution.y, 1.);
+  // Size the scene by the height, or by the width on screens narrower than
+  // 16:9, so the disk shrinks to fit instead of running off the sides.
+  float fit = min(uResolution.y, uResolution.x * 9. / 16.);
+  vec2 uv = (gl_FragCoord.xy*2. - uResolution) / fit;
+  uv -= vec2(uOffsetX, uOffsetY) * uResolution / fit;
   float roll = radians(uRoll), cr = cos(roll), sr = sin(roll);
   uv = mat2(cr, -sr, sr, cr) * uv;
 
