@@ -5,6 +5,7 @@
 
 #include <epoxy/gl.h>
 #include <json-glib/json-glib.h>
+#include <math.h>
 #include <string.h>
 
 typedef struct { char *name; int n; float v[4]; } Uniform;
@@ -44,158 +45,356 @@ static const char VERTEX[] =
 
 /* ---------- manifest ---------- */
 
-static GArray *
-parse_uniforms (JsonObject *obj)
-{
-    GArray *out = g_array_new (FALSE, TRUE, sizeof (Uniform));
-    if (obj == NULL) return out;
-    GList *names = json_object_get_members (obj);
-    for (GList *l = names; l != NULL; l = l->next) {
-        Uniform u = { g_strdup (l->data), 1, { 0 } };
-        JsonNode *node = json_object_get_member (obj, l->data);
-        if (JSON_NODE_HOLDS_ARRAY (node)) {
-            JsonArray *a = json_node_get_array (node);
-            u.n = MIN ((int) json_array_get_length (a), 4);
-            for (int i = 0; i < u.n; i++) u.v[i] = (float) json_array_get_double_element (a, i);
-        } else {
-            u.v[0] = (float) json_node_get_double (node);
-        }
-        g_array_append_val (out, u);
-    }
-    g_list_free (names);
-    return out;
-}
+/* Limits on what a pack may ask for. Generous for real packs, small enough
+ * that a hostile or broken manifest cannot make the host allocate wildly. */
+#define MAX_ITEMS      64      /* parameters, options, buffers, passes */
+#define MAX_INPUTS     8       /* samplers bound by one pass */
+#define MAX_BUFFER_SCALE 4.0
 
-static int
-find_buffer (EhHost *h, const char *id)
-{
-    for (guint i = 0; i < h->buffers->len; i++)
-        if (g_str_equal (g_array_index (h->buffers, Buffer, i).id, id)) return (int) i;
-    return -1;
-}
+static gboolean fail (char **error, const char *format, ...) G_GNUC_PRINTF (2, 3);
 
 static gboolean
 fail (char **error, const char *format, ...)
 {
     va_list args;
     va_start (args, format);
-    if (error != NULL) *error = g_strdup_vprintf (format, args);
+    if (error != NULL && *error == NULL) *error = g_strdup_vprintf (format, args);
     va_end (args);
     return FALSE;
+}
+
+/* Typed lookups that never trust the file. Each returns FALSE with a message
+ * when the member is present but has the wrong JSON type; an absent member
+ * yields the fallback (NULL for arrays and objects). */
+
+static JsonNode *
+member (JsonObject *o, const char *name)
+{
+    return json_object_has_member (o, name) ? json_object_get_member (o, name) : NULL;
+}
+
+static gboolean
+node_number (JsonNode *n, double *out)
+{
+    if (n == NULL || !JSON_NODE_HOLDS_VALUE (n)) return FALSE;
+    GType t = json_node_get_value_type (n);
+    if (t != G_TYPE_INT64 && t != G_TYPE_DOUBLE) return FALSE;
+    double v = json_node_get_double (n);
+    if (!isfinite (v)) return FALSE;
+    *out = v;
+    return TRUE;
+}
+
+static gboolean
+want_string (JsonObject *o, const char *name, const char *fallback, const char **out, const char *where, char **error)
+{
+    JsonNode *n = member (o, name);
+    *out = fallback;
+    if (n == NULL) return TRUE;
+    if (!JSON_NODE_HOLDS_VALUE (n) || json_node_get_value_type (n) != G_TYPE_STRING)
+        return fail (error, "%s: \"%s\" must be text", where, name);
+    *out = json_node_get_string (n);
+    return TRUE;
+}
+
+static gboolean
+want_number (JsonObject *o, const char *name, double fallback, double *out, const char *where, char **error)
+{
+    JsonNode *n = member (o, name);
+    *out = fallback;
+    if (n == NULL) return TRUE;
+    if (!node_number (n, out)) return fail (error, "%s: \"%s\" must be a number", where, name);
+    return TRUE;
+}
+
+static gboolean
+want_array (JsonObject *o, const char *name, JsonArray **out, const char *where, char **error)
+{
+    JsonNode *n = member (o, name);
+    *out = NULL;
+    if (n == NULL) return TRUE;
+    if (!JSON_NODE_HOLDS_ARRAY (n)) return fail (error, "%s: \"%s\" must be a list", where, name);
+    *out = json_node_get_array (n);
+    if (json_array_get_length (*out) > MAX_ITEMS)
+        return fail (error, "%s: \"%s\" has more than %d entries", where, name, MAX_ITEMS);
+    return TRUE;
+}
+
+static gboolean
+want_object (JsonObject *o, const char *name, JsonObject **out, const char *where, char **error)
+{
+    JsonNode *n = member (o, name);
+    *out = NULL;
+    if (n == NULL) return TRUE;
+    if (!JSON_NODE_HOLDS_OBJECT (n)) return fail (error, "%s: \"%s\" must be an object", where, name);
+    *out = json_node_get_object (n);
+    return TRUE;
+}
+
+static JsonObject *
+element_object (JsonArray *a, guint i)
+{
+    JsonNode *n = json_array_get_element (a, i);
+    return n != NULL && JSON_NODE_HOLDS_OBJECT (n) ? json_node_get_object (n) : NULL;
+}
+
+/* "uniforms": { name: number | [1 to 4 numbers] }. Always sets *out. */
+static gboolean
+parse_uniforms (JsonObject *parent, GArray **out, const char *where, char **error)
+{
+    *out = g_array_new (FALSE, TRUE, sizeof (Uniform));
+    JsonObject *obj;
+    if (!want_object (parent, "uniforms", &obj, where, error)) return FALSE;
+    if (obj == NULL) return TRUE;
+
+    gboolean ok = TRUE;
+    GList *names = json_object_get_members (obj);
+    for (GList *l = names; ok && l != NULL; l = l->next) {
+        Uniform u = { NULL, 1, { 0 } };
+        double v = 0.0;
+        JsonNode *node = json_object_get_member (obj, l->data);
+        if (node != NULL && JSON_NODE_HOLDS_ARRAY (node)) {
+            JsonArray *a = json_node_get_array (node);
+            guint n = json_array_get_length (a);
+            ok = n >= 1 && n <= 4;
+            for (guint i = 0; ok && i < n; i++) {
+                ok = node_number (json_array_get_element (a, i), &v);
+                u.v[i] = (float) v;
+            }
+            u.n = (int) n;
+        } else {
+            ok = node_number (node, &v);
+            u.v[0] = (float) v;
+        }
+        if (!ok) {
+            fail (error, "%s: uniform \"%s\" must be a number or a list of 1 to 4 numbers", where, (const char *) l->data);
+            break;
+        }
+        u.name = g_strdup (l->data);
+        g_array_append_val (*out, u);
+    }
+    g_list_free (names);
+    return ok;
+}
+
+static int
+find_buffer (EhHost *h, const char *id)
+{
+    for (guint i = 0; i < h->buffers->len; i++) {
+        const char *other = g_array_index (h->buffers, Buffer, i).id;
+        if (other != NULL && g_str_equal (other, id)) return (int) i;
+    }
+    return -1;
+}
+
+/* Each parse_* appends its blank record first, so eh_host_free owns whatever
+ * was filled in when a later check fails. */
+
+static gboolean
+parse_parameter (EhHost *h, JsonObject *o, guint index, char **error)
+{
+    g_autofree char *where = g_strdup_printf ("parameter %u", index);
+    if (o == NULL) return fail (error, "%s: must be an object", where);
+
+    Param blank = { 0 };
+    g_array_append_val (h->params, blank);
+    Param *p = &g_array_index (h->params, Param, h->params->len - 1);
+    p->options = g_array_new (FALSE, TRUE, sizeof (Option));
+
+    const char *id, *text, *type;
+    if (!want_string (o, "id", NULL, &id, where, error)) return FALSE;
+    if (id == NULL || *id == '\0') return fail (error, "%s: needs an \"id\"", where);
+    for (guint i = 0; i + 1 < h->params->len; i++)
+        if (g_str_equal (g_array_index (h->params, Param, i).id, id))
+            return fail (error, "%s: the id \"%s\" is used twice", where, id);
+    p->id = g_strdup (id);
+    if (!want_string (o, "label", id, &text, where, error)) return FALSE;
+    p->label = g_strdup (text);
+    if (!want_string (o, "uniform", NULL, &text, where, error)) return FALSE;
+    p->uniform = g_strdup (text);
+    if (!want_string (o, "builtin", NULL, &text, where, error)) return FALSE;
+    p->builtin = g_strdup (text);
+    if (!want_string (o, "type", "float", &type, where, error)) return FALSE;
+
+    if (g_str_equal (type, "choice")) {
+        p->is_choice = TRUE;
+        const char *def;
+        JsonArray *opts;
+        if (!want_string (o, "default", NULL, &def, where, error)) return FALSE;
+        if (!want_array (o, "options", &opts, where, error)) return FALSE;
+        if (opts == NULL || json_array_get_length (opts) == 0) return fail (error, "%s: a choice needs \"options\"", where);
+        gboolean found = FALSE;
+        for (guint j = 0; j < json_array_get_length (opts); j++) {
+            JsonObject *oo = element_object (opts, j);
+            if (oo == NULL) return fail (error, "%s: option %u must be an object", where, j);
+            Option blank_option = { 0 };
+            g_array_append_val (p->options, blank_option);
+            Option *opt = &g_array_index (p->options, Option, j);
+            const char *oid;
+            if (!want_string (oo, "id", NULL, &oid, where, error)) return FALSE;
+            if (oid == NULL || *oid == '\0') return fail (error, "%s: option %u needs an \"id\"", where, j);
+            for (guint k = 0; k < j; k++)
+                if (g_str_equal (g_array_index (p->options, Option, k).id, oid))
+                    return fail (error, "%s: the option \"%s\" is listed twice", where, oid);
+            opt->id = g_strdup (oid);
+            if (!want_string (oo, "label", oid, &text, where, error)) return FALSE;
+            opt->label = g_strdup (text);
+            if (!parse_uniforms (oo, &opt->uniforms, where, error)) return FALSE;
+            if (def != NULL && g_str_equal (oid, def)) { p->choice = j; found = TRUE; }
+        }
+        if (!found) return fail (error, "%s: \"default\" must name one of its options", where);
+        return TRUE;
+    }
+    if (!g_str_equal (type, "float")) return fail (error, "%s: unknown type \"%s\"", where, type);
+
+    if (member (o, "default") == NULL) return fail (error, "%s: needs a \"default\"", where);
+    if (!want_number (o, "default", 0.0, &p->value, where, error)) return FALSE;
+    if (!want_number (o, "min", -G_MAXDOUBLE, &p->min, where, error)) return FALSE;
+    if (!want_number (o, "max", G_MAXDOUBLE, &p->max, where, error)) return FALSE;
+    if (!want_number (o, "step", 0.01, &p->step, where, error)) return FALSE;
+    if (p->min > p->max) return fail (error, "%s: \"min\" is above \"max\"", where);
+    if (p->step <= 0.0) return fail (error, "%s: \"step\" must be above zero", where);
+    if (p->value < p->min || p->value > p->max) return fail (error, "%s: \"default\" is outside min and max", where);
+    return TRUE;
+}
+
+static gboolean
+parse_buffer (EhHost *h, JsonObject *o, guint index, char **error)
+{
+    g_autofree char *where = g_strdup_printf ("buffer %u", index);
+    if (o == NULL) return fail (error, "%s: must be an object", where);
+
+    const char *id, *format;
+    if (!want_string (o, "id", NULL, &id, where, error)) return FALSE;
+    if (id == NULL || *id == '\0') return fail (error, "%s: needs an \"id\"", where);
+    if (g_str_equal (id, "screen")) return fail (error, "%s: \"screen\" is reserved for the output", where);
+    if (find_buffer (h, id) >= 0) return fail (error, "%s: the id \"%s\" is used twice", where, id);
+
+    Buffer b = { 0 };
+    if (!want_number (o, "scale", 1.0, &b.scale, where, error)) return FALSE;
+    if (b.scale <= 0.0 || b.scale > MAX_BUFFER_SCALE)
+        return fail (error, "%s: \"scale\" must be above 0 and at most %g", where, MAX_BUFFER_SCALE);
+    if (!want_string (o, "format", "rgba8", &format, where, error)) return FALSE;
+    if (g_str_equal (format, "rgba16f")) b.want_float = TRUE;
+    else if (!g_str_equal (format, "rgba8")) return fail (error, "%s: unknown format \"%s\"", where, format);
+    b.id = g_strdup (id);
+    g_array_append_val (h->buffers, b);
+    return TRUE;
+}
+
+static gboolean
+parse_pass (EhHost *h, const char *dir, JsonObject *o, guint index, char **error)
+{
+    g_autofree char *where = g_strdup_printf ("pass %u", index);
+    if (o == NULL) return fail (error, "%s: must be an object", where);
+
+    Pass blank = { 0 };
+    g_array_append_val (h->passes, blank);
+    Pass *pass = &g_array_index (h->passes, Pass, h->passes->len - 1);
+    pass->inputs = g_array_new (FALSE, TRUE, sizeof (Input));
+    if (!parse_uniforms (o, &pass->uniforms, where, error)) return FALSE;
+
+    const char *shader, *target, *blend;
+    if (!want_string (o, "shader", NULL, &shader, where, error)) return FALSE;
+    if (!want_string (o, "target", NULL, &target, where, error)) return FALSE;
+    if (!want_string (o, "blend", NULL, &blend, where, error)) return FALSE;
+    if (shader == NULL || *shader == '\0') return fail (error, "%s: needs a \"shader\"", where);
+    if (target == NULL) return fail (error, "%s: needs a \"target\"", where);
+
+    pass->target = g_str_equal (target, "screen") ? -1 : find_buffer (h, target);
+    if (pass->target == -1 && !g_str_equal (target, "screen"))
+        return fail (error, "%s: unknown target buffer \"%s\"", where, target);
+    if (blend != NULL && !g_str_equal (blend, "add")) return fail (error, "%s: unknown blend \"%s\"", where, blend);
+    pass->additive = blend != NULL;
+
+    JsonObject *ins;
+    if (!want_object (o, "inputs", &ins, where, error)) return FALSE;
+    if (ins != NULL) {
+        if (json_object_get_size (ins) > MAX_INPUTS)
+            return fail (error, "%s: more than %d inputs", where, MAX_INPUTS);
+        gboolean ok = TRUE;
+        GList *names = json_object_get_members (ins);
+        for (GList *l = names; ok && l != NULL; l = l->next) {
+            const char *id;
+            int b = -1;
+            ok = want_string (ins, l->data, NULL, &id, where, error) && id != NULL;
+            if (ok) b = find_buffer (h, id);
+            if (ok && b < 0) ok = fail (error, "%s: unknown input buffer \"%s\"", where, id);
+            if (ok && b == pass->target) ok = fail (error, "%s: reads and writes buffer \"%s\" at once", where, id);
+            if (ok) {
+                Input in = { g_strdup (l->data), (guint) b };
+                g_array_append_val (pass->inputs, in);
+            }
+        }
+        g_list_free (names);
+        if (!ok) return fail (error, "%s: every input must name a buffer", where);
+    }
+
+    /* Shader paths stay inside the pack folder: relative, with no ".." part. */
+    g_auto (GStrv) parts = g_strsplit (shader, "/", -1);
+    gboolean inside = !g_path_is_absolute (shader) && strchr (shader, '\\') == NULL;
+    for (guint i = 0; inside && parts[i] != NULL; i++)
+        inside = !g_str_equal (parts[i], "..");
+    if (!inside) return fail (error, "%s: shader path \"%s\" must stay inside the pack", where, shader);
+
+    guint pi;
+    for (pi = 0; pi < h->programs->len; pi++)
+        if (g_str_equal (g_array_index (h->programs, Program, pi).path, shader)) break;
+    if (pi == h->programs->len) {
+        Program prog = { NULL, NULL, 0 };
+        g_autofree char *file = g_build_filename (dir, shader, NULL);
+        g_autoptr (GError) err = NULL;
+        if (!g_file_get_contents (file, &prog.source, NULL, &err)) return fail (error, "%s: %s", where, err->message);
+        prog.path = g_strdup (shader);
+        g_array_append_val (h->programs, prog);
+    }
+    pass->program = pi;
+    return TRUE;
 }
 
 static gboolean
 parse (EhHost *h, const char *dir, JsonObject *root, char **error)
 {
-    if (json_object_get_int_member_with_default (root, "format", 0) != 1)
-        return fail (error, "unsupported pack format");
-    h->name  = g_strdup (json_object_get_string_member_with_default (root, "name", "Wallpaper"));
-    h->fps   = json_object_get_double_member_with_default (root, "fps", 30.0);
-    h->scale = CLAMP (json_object_get_double_member_with_default (root, "scale", 1.0), 0.1, 1.0);
+    const char *where = "wallpaper.json";
+    double format = 0.0;
+    if (!node_number (member (root, "format"), &format) || format != 1.0)
+        return fail (error, "%s: unsupported pack format (this host reads format 1)", where);
 
-    JsonArray *arr = json_object_has_member (root, "parameters") ? json_object_get_array_member (root, "parameters") : NULL;
-    for (guint i = 0; arr != NULL && i < json_array_get_length (arr); i++) {
-        JsonObject *o = json_array_get_object_element (arr, i);
-        Param p = { 0 };
-        p.id      = g_strdup (json_object_get_string_member_with_default (o, "id", ""));
-        p.label   = g_strdup (json_object_get_string_member_with_default (o, "label", p.id));
-        p.uniform = g_strdup (json_object_get_string_member_with_default (o, "uniform", NULL));
-        p.builtin = g_strdup (json_object_get_string_member_with_default (o, "builtin", NULL));
-        p.is_choice = g_strcmp0 (json_object_get_string_member_with_default (o, "type", "float"), "choice") == 0;
-        p.min = json_object_get_double_member_with_default (o, "min", -G_MAXDOUBLE);
-        p.max = json_object_get_double_member_with_default (o, "max", G_MAXDOUBLE);
-        p.step = json_object_get_double_member_with_default (o, "step", 0.01);
-        p.options = g_array_new (FALSE, TRUE, sizeof (Option));
-        if (p.is_choice) {
-            const char *def = json_object_get_string_member_with_default (o, "default", "");
-            JsonArray *opts = json_object_has_member (o, "options") ? json_object_get_array_member (o, "options") : NULL;
-            for (guint j = 0; opts != NULL && j < json_array_get_length (opts); j++) {
-                JsonObject *oo = json_array_get_object_element (opts, j);
-                const char *oid = json_object_get_string_member_with_default (oo, "id", "");
-                Option opt = { g_strdup (oid),
-                               g_strdup (json_object_get_string_member_with_default (oo, "label", oid)),
-                               parse_uniforms (json_object_has_member (oo, "uniforms") ? json_object_get_object_member (oo, "uniforms") : NULL) };
-                if (g_str_equal (opt.id, def)) p.choice = j;
-                g_array_append_val (p.options, opt);
-            }
-            if (p.options->len == 0) return fail (error, "parameter \"%s\" has no options", p.id);
-        } else {
-            p.value = json_object_get_double_member_with_default (o, "default", 0.0);
-        }
-        g_array_append_val (h->params, p);
-    }
+    const char *name;
+    if (!want_string (root, "name", "Wallpaper", &name, where, error)) return FALSE;
+    h->name = g_strdup (name);
+    if (!want_number (root, "fps", 30.0, &h->fps, where, error)) return FALSE;
+    if (h->fps <= 0.0) return fail (error, "%s: \"fps\" must be above zero", where);
+    if (!want_number (root, "scale", 1.0, &h->scale, where, error)) return FALSE;
+    if (h->scale <= 0.0) return fail (error, "%s: \"scale\" must be above zero", where);
+    h->scale = CLAMP (h->scale, 0.1, 1.0);
 
-    if (!json_object_has_member (root, "buffers") || !json_object_has_member (root, "passes"))
-        return fail (error, "the manifest needs \"buffers\" and \"passes\"");
-    arr = json_object_get_array_member (root, "buffers");
-    for (guint i = 0; i < json_array_get_length (arr); i++) {
-        JsonObject *o = json_array_get_object_element (arr, i);
-        Buffer b = { 0 };
-        b.id = g_strdup (json_object_get_string_member_with_default (o, "id", ""));
-        b.scale = json_object_get_double_member_with_default (o, "scale", 1.0);
-        b.want_float = g_strcmp0 (json_object_get_string_member_with_default (o, "format", "rgba8"), "rgba16f") == 0;
-        g_array_append_val (h->buffers, b);
-    }
+    JsonArray *arr;
+    if (!want_array (root, "parameters", &arr, where, error)) return FALSE;
+    for (guint i = 0; arr != NULL && i < json_array_get_length (arr); i++)
+        if (!parse_parameter (h, element_object (arr, i), i, error)) return FALSE;
 
+    if (!want_array (root, "buffers", &arr, where, error)) return FALSE;
+    for (guint i = 0; arr != NULL && i < json_array_get_length (arr); i++)
+        if (!parse_buffer (h, element_object (arr, i), i, error)) return FALSE;
+
+    if (!want_array (root, "passes", &arr, where, error)) return FALSE;
+    if (arr == NULL || json_array_get_length (arr) == 0) return fail (error, "%s: needs at least one pass", where);
     gboolean has_screen = FALSE;
-    arr = json_object_get_array_member (root, "passes");
     for (guint i = 0; i < json_array_get_length (arr); i++) {
-        JsonObject *o = json_array_get_object_element (arr, i);
-        const char *shader = json_object_get_string_member_with_default (o, "shader", "");
-        const char *target = json_object_get_string_member_with_default (o, "target", "");
-        Pass pass = { 0 };
-        pass.target = g_str_equal (target, "screen") ? -1 : find_buffer (h, target);
-        if (pass.target == -1 && !g_str_equal (target, "screen"))
-            return fail (error, "pass %u: unknown target buffer \"%s\"", i, target);
-        has_screen |= pass.target == -1;
-        pass.additive = g_strcmp0 (json_object_get_string_member_with_default (o, "blend", NULL), "add") == 0;
-        pass.uniforms = parse_uniforms (json_object_has_member (o, "uniforms") ? json_object_get_object_member (o, "uniforms") : NULL);
-        pass.inputs = g_array_new (FALSE, TRUE, sizeof (Input));
-        g_array_append_val (h->passes, pass);   /* appended now so eh_host_free owns it on error */
-        Pass *stored = &g_array_index (h->passes, Pass, h->passes->len - 1);
-
-        if (json_object_has_member (o, "inputs")) {
-            JsonObject *ins = json_object_get_object_member (o, "inputs");
-            GList *names = json_object_get_members (ins);
-            for (GList *l = names; l != NULL; l = l->next) {
-                const char *id = json_object_get_string_member (ins, l->data);
-                int b = find_buffer (h, id);
-                if (b < 0 || b == stored->target) {
-                    g_list_free (names);
-                    return fail (error, "pass %u: bad input buffer \"%s\"", i, id);
-                }
-                Input in = { g_strdup (l->data), (guint) b };
-                g_array_append_val (stored->inputs, in);
-            }
-            g_list_free (names);
-        }
-
-        /* shader paths stay inside the pack folder */
-        if (g_path_is_absolute (shader) || strstr (shader, "..") != NULL || *shader == '\0')
-            return fail (error, "pass %u: shader path \"%s\" must stay inside the pack", i, shader);
-        guint pi;
-        for (pi = 0; pi < h->programs->len; pi++)
-            if (g_str_equal (g_array_index (h->programs, Program, pi).path, shader)) break;
-        if (pi == h->programs->len) {
-            Program prog = { g_strdup (shader), NULL, 0 };
-            g_autofree char *file = g_build_filename (dir, shader, NULL);
-            g_autoptr (GError) err = NULL;
-            if (!g_file_get_contents (file, &prog.source, NULL, &err)) {
-                g_free (prog.path);
-                return fail (error, "%s", err->message);
-            }
-            g_array_append_val (h->programs, prog);
-        }
-        stored->program = pi;
+        if (!parse_pass (h, dir, element_object (arr, i), i, error)) return FALSE;
+        has_screen |= g_array_index (h->passes, Pass, h->passes->len - 1).target == -1;
     }
-    if (!has_screen) return fail (error, "the pack has no pass that targets \"screen\"");
+    if (!has_screen) return fail (error, "%s: no pass targets \"screen\"", where);
     return TRUE;
 }
 
 EhHost *
 eh_host_load (const char *pack_dir, char **error)
 {
-    if (error != NULL) *error = NULL;
+    g_autofree char *unused = NULL;
+    if (error == NULL) error = &unused;      /* so fail() always has somewhere to write */
+    *error = NULL;
     g_autofree char *path = g_build_filename (pack_dir, "wallpaper.json", NULL);
     g_autoptr (JsonParser) parser = json_parser_new ();
     g_autoptr (GError) err = NULL;
@@ -234,12 +433,12 @@ eh_host_free (EhHost *h)
     if (h == NULL) return;
     for (guint i = 0; i < h->params->len; i++) {
         Param *p = &g_array_index (h->params, Param, i);
-        for (guint j = 0; j < p->options->len; j++) {
+        for (guint j = 0; p->options != NULL && j < p->options->len; j++) {
             Option *o = &g_array_index (p->options, Option, j);
             g_free (o->id); g_free (o->label);
             free_uniforms (o->uniforms);
         }
-        g_array_free (p->options, TRUE);
+        if (p->options != NULL) g_array_free (p->options, TRUE);
         g_free (p->id); g_free (p->label); g_free (p->uniform); g_free (p->builtin);
     }
     for (guint i = 0; i < h->buffers->len; i++) g_free (g_array_index (h->buffers, Buffer, i).id);
@@ -281,9 +480,11 @@ eh_host_set (EhHost *h, const char *id, const char *value)
         Param *p = &g_array_index (h->params, Param, i);
         if (!g_str_equal (p->id, id)) continue;
         if (!p->is_choice) {
+            /* a plain decimal number and nothing else: no "nan", "inf", hex or trailing text */
+            if (*value == '\0' || strspn (value, "+-0123456789.eE") != strlen (value)) return FALSE;
             char *end = NULL;
             double v = g_ascii_strtod (value, &end);
-            if (end == value) return FALSE;
+            if (end == value || *end != '\0' || !isfinite (v)) return FALSE;
             p->value = CLAMP (v, p->min, p->max);
             return TRUE;
         }
